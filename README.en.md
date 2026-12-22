@@ -1,5 +1,7 @@
 # Glyphscape · cfsm-theme-glyphscape
 
+> This repository's `main` branch is now a **[Nezha Monitoring port](README.md)** of this theme. This file keeps the original CF-Server-Monitor documentation; upstream: https://github.com/Sa3ura/cfsm-theme-glyphscape
+
 [简体中文](README.md) | [繁體中文](README.zh-TW.md) | **English**
 
 ![Glyphscape cover](docs/screenshots/cover.jpg)

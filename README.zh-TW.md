@@ -1,5 +1,7 @@
 # 字景 · cfsm-theme-glyphscape
 
+> 本倉庫 `main` 已改為 **[哪吒監控 Nezha 主題](README.md)**；本檔保留原 CF-Server-Monitor 版說明，上游：https://github.com/Sa3ura/cfsm-theme-glyphscape
+
 [简体中文](README.md) | **繁體中文** | [English](README.en.md)
 
 ![字景 · Glyphscape 封面](docs/screenshots/cover.jpg)

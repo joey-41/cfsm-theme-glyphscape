@@ -196,7 +196,15 @@ describe('Nezha server mapping', () => {
   })
 
   it('keeps the explicit online flag over the CFSM fallback window', () => {
-    const mapped = mapNezhaServer(server(), { groups: new Map(), now: activeMs + NEZHA_OFFLINE_AFTER_MS + 10 })
+    const recent = new Date().toISOString()
+    const last = Date.parse(recent)
+    const mapped = mapNezhaServer(server({ last_active: recent }), {
+      groups: new Map(),
+      now: last + NEZHA_OFFLINE_AFTER_MS + 10,
+    })
+    expect(mapped.last_updated).toBe(last)
+    expect(mapped._online).toBe(false)
+    // The fallback five-minute window would still call it online; the explicit flag wins.
     expect(Date.now() - mapped.last_updated < 5 * 60_000).toBe(true)
     expect(isServerOnline(mapped)).toBe(false)
   })

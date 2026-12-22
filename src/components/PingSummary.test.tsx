@@ -78,9 +78,9 @@ describe("PingSummaryLines (detail page latency)", () => {
   })
 })
 
-vi.mock("@/lib/cfsmApi", async (orig) => ({
-  ...(await orig<typeof import("@/lib/cfsmApi")>()),
-  fetchServerHistory: () => new Promise(() => {}),
+vi.mock("@/lib/nezha/history", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nezha/history")>()),
+  fetchNezhaHistory: () => new Promise(() => {}),
 }))
 
 describe("NodeDetail latency fact", () => {
@@ -124,9 +124,6 @@ describe("NodeDetail latency fact", () => {
             price={false}
             rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
             primary="CNY"
-            turnstileEnabled={false}
-            onUnauthorized={() => {}}
-            onForbidden={() => {}}
           />
         </card.PingConfig.Provider>,
       ),

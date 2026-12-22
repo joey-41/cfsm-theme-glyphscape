@@ -4,6 +4,8 @@
 
 ![字景 · Glyphscape 封面](docs/screenshots/cover.jpg)
 
+> **本仓库的 `nezha` 分支已移植为[哪吒监控 Nezha 主题](README.nezha.md)**（`npm run build` 默认构建哪吒版本）；上游 `main` 分支为 CF-Server-Monitor 原版。
+
 为 **[CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor/)** 移植的「字景 · Glyphscape」状态页主题：保留页首可切换的 **锦鲤池塘** / **幽灵鬼域** 双字符场景、点阵地球仪、首页多样式三网延迟展示（色块 / 折线 / 数值）、双币种成本折算与详情页历史图表，并面向 CF-Server-Monitor 公开接口与 D1 配额策略完成原生重构。
 
 ## 界面预览

@@ -121,6 +121,8 @@ export interface Server {
   last_updated: number
   timestamp: number
   is_online?: boolean
+  /** Online flag supplied by adapters whose backend defines it (Nezha: last_active within 30 s). */
+  _online?: boolean
   sysConfig?: SysConfig
 }
 
@@ -198,6 +200,8 @@ export interface SiteConfig {
   frontend_ws_timeout_minutes: number
   long_history_points: number
   latency_window?: { points: number; hours: number }
+  /** Nezha: TSDB history is available on the dashboard. */
+  tsdb_enabled?: boolean
 }
 
 export interface WsSample {

@@ -6,13 +6,14 @@ import type {
   LatencyWindowPoint,
   Server,
   SiteConfig,
-  SysConfig
+  SysConfig,
 } from '@/types/cfsm'
-import type { SiteConfigEntry } from './cfsmApi'
-import { fetchAllServers, fetchServerDetail } from './cfsmApi'
-import { CfsmWsManager, mergeServerMetrics, preserveLiveLatencyWindow } from './cfsmWs'
-import { isServerOnline, serverToNode } from './cfsmAdapter'
+import { serverToNode } from './cfsmAdapter'
 import { tk } from './i18n'
+import { groupIndex, mapNezhaFrame } from './nezha/adapter'
+import { nezhaRequest } from './nezha/http'
+import { NezhaWsManager } from './nezha/ws'
+import type { NezhaFrame, NezhaGroup } from './nezha/types'
 import type { RouteEntry } from './routeType'
 import type { UnlockInfo } from './unlock'
 
@@ -205,259 +206,117 @@ export function reuseNodes(previous: Map<string, Node>, next: Node[]): Node[] {
 
 export interface UseCfsmNodesParams {
   ready: boolean
-  sites: SiteConfigEntry[]
   primaryConfig: SiteConfig | null
-  openNodeId: string | null
-  wsPausedByTimeout: boolean
-  onAuthError: (baseUrl: string) => void
-  onTurnstileError: (baseUrl: string) => void
-  onWsTimeout: () => void
-  /** The UI language: nodes carry carrier names in it (route labels), so a switch re-maps them. */
+  /** The UI language: nodes carry carrier names in it, so a switch re-maps them. */
   lang?: string
 }
 
-/** Back on the homepage after a detail page open this long, the snapshot is fetched again. */
-const DETAIL_STAY_RELOAD_MS = 60_000
+/** Fail into the retry state when the dashboard never sends a first frame. */
+const FIRST_FRAME_TIMEOUT_MS = 15_000
 
-export function useCfsmNodes({
-  ready,
-  sites,
-  primaryConfig,
-  openNodeId,
-  wsPausedByTimeout,
-  onAuthError,
-  onTurnstileError,
-  onWsTimeout,
-  lang
-}: UseCfsmNodesParams) {
+/**
+ * Nezha live nodes: `/api/v1/ws/server` pushes a full snapshot every ~2 s, so the hook maps each
+ * frame through the adapter and keeps the theme's `Node` shape (speed history, grouping, sort).
+ * `public_note`s arrive only in the first frame after connecting and are cached across frames.
+ */
+export function useCfsmNodes({ ready, primaryConfig, lang }: UseCfsmNodesParams) {
   const [nodes, setNodes] = useState<Node[] | null>(null)
-  /** A message key or the server's own text: render it through `t`. */
   const [error, setError] = useState<string | null>(null)
-  /** A live socket the page wants is down (dropped, retrying, refused): what is shown may be stale. */
   const [wsDown, setWsDown] = useState(false)
 
   const serversRef = useRef<Server[]>([])
   const previousNodesRef = useRef<Map<string, Node>>(new Map())
-  const wsManagerRef = useRef<CfsmWsManager | null>(null)
-  const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
-
-  useEffect(() => {
-    const m = new Map<string, SiteConfig | null>()
-    for (const s of sites) m.set(s.baseUrl, s.config)
-    configByBaseRef.current = m
-  }, [sites])
+  const managerRef = useRef<NezhaWsManager | null>(null)
+  const groupsRef = useRef<Map<number, string[]>>(new Map())
+  const notesRef = useRef<Map<number, string>>(new Map())
+  const lastFrameRef = useRef<NezhaFrame | null>(null)
+  const configRef = useRef<SiteConfig | null>(primaryConfig)
+  configRef.current = primaryConfig
 
   const commitServers = useCallback((rawList: Server[]) => {
     serversRef.current = rawList
-    const mapped = rawList.map((s) => {
-      const cfg = configByBaseRef.current.get(s._apiBase || '') ?? primaryConfig
-      return serverToNode(s, cfg, cfg?.site_title)
-    })
+    const cfg = configRef.current
+    const mapped = rawList.map((s) => serverToNode(s, cfg, cfg?.site_title))
     const reused = reuseNodes(previousNodesRef.current, mapped)
     previousNodesRef.current = new Map(reused.map((n) => [n.id, n]))
     sample(reused, Date.now())
     setNodes(reused)
-  }, [primaryConfig])
+  }, [])
 
-  // Online status is worked out as servers are mapped, and mapping waits for a
-  // push: with every agent silent none comes, and the page would read all online
-  // forever. Called each second while a socket is open, it maps again only once
-  // some node an open socket speaks for (`live`) has crossed the threshold; the
-  // speed sample that logs drops the lapsed nodes, so the live figures stop
-  // counting them. A node no open socket covers (its site's socket down, or not
-  // the one a node page subscribes to) does not set it off, as its silence is the
-  // page's; and one site's socket being down no longer holds back the others.
-  const ageServers = useCallback((live: (baseUrl: string, serverId: string) => boolean) => {
-    const list = serversRef.current
-    const held = previousNodesRef.current
-    if (!list.length || !held.size) return
-    const lapsed = list.some((s) => {
-      const node = held.get(s._uid || s.id)
-      return node !== undefined && node.online !== isServerOnline(s) && live(s._apiBase || '', s.id)
-    })
-    if (lapsed) commitServers(list)
+  const refreshGroups = useCallback(async () => {
+    const res = await nezhaRequest<NezhaGroup[]>('/api/v1/server-group')
+    if (res.error || !Array.isArray(res.data)) return
+    groupsRef.current = groupIndex(res.data)
+    if (lastFrameRef.current) {
+      commitServers(mapNezhaFrame(lastFrameRef.current, groupsRef.current, notesRef.current))
+    }
   }, [commitServers])
 
-  // Route labels are translated as servers are mapped (`extractServerRoutes`), and
-  // mapping otherwise waits for the next WS push, which may never come with every
-  // node down or the socket paused: map the servers already held again.
-  const mappedLang = useRef(lang)
-  useEffect(() => {
-    if (mappedLang.current === lang) return
-    mappedLang.current = lang
-    if (serversRef.current.length) commitServers(serversRef.current)
-  }, [lang, commitServers])
-
-  const loadSnapshot = useCallback(async () => {
-    if (!ready) return null
-    const turnstileEnabled = Boolean(primaryConfig?.turnstile_enabled)
-    const { perBase, servers } = await fetchAllServers(turnstileEnabled, {
-      onUnauthorized: onAuthError,
-      onForbidden: onTurnstileError
-    })
-    const firstErr = perBase.find((r) => !r.data && r.error)
-    if (servers.length === 0 && firstErr) {
-      if (firstErr.status !== 401 && firstErr.status !== 403) {
-        setError(firstErr.corsError ? tk('跨域请求被拒绝，请在 Worker 配置 CORS_ALLOWED_ORIGINS') : firstErr.error || tk('加载节点列表失败'))
-      }
-      return null
-    }
-    setError(null)
-    const prevByKey = new Map(serversRef.current.map((s) => [`${s._apiBase || ''}\0${s.id}`, s]))
-    const nextServers = servers.map((s) => preserveLiveLatencyWindow(prevByKey.get(`${s._apiBase || ''}\0${s.id}`), s))
-    commitServers(nextServers)
-    return nextServers
-  }, [ready, primaryConfig, onAuthError, onTurnstileError, commitServers])
-
-  // The manager is built once and keeps its callbacks, so they read the latest
-  // versions from here rather than the ones in scope when it was built.
-  const latest = useRef({ commitServers, loadSnapshot, onWsTimeout, ageServers })
-  latest.current = { commitServers, loadSnapshot, onWsTimeout, ageServers }
-
-  const startWsForServers = useCallback((list: Server[], singleNodeId: string | null) => {
-    if (!ready || wsPausedByTimeout) return
-    if (!wsManagerRef.current) {
-      wsManagerRef.current = new CfsmWsManager({
-        onBatchFlush: (baseUrl, latestByServerId) => {
-          // Pushes are live (the hub sends no backlog over the socket), so a flush
-          // marks its servers as heard from now, within the 1 s throttle.
-          const receivedAt = Date.now()
-          let changed = false
-          const updated = serversRef.current.map((s) => {
-            if ((s._apiBase || '') !== baseUrl) return s
-            const patch = latestByServerId.get(s.id)
-            if (!patch) return s
-            changed = true
-            return mergeServerMetrics(s, patch, receivedAt)
-          })
-          if (changed) latest.current.commitServers(updated)
-        },
-        onTimeoutReached: () => {
-          latest.current.onWsTimeout()
-        },
-        onVisibilityRestored: () => {
-          void latest.current.loadSnapshot()
-        },
-        onStatusChange: setWsDown,
-        onLiveTick: (live) => latest.current.ageServers(live),
-        onReconnected: () => {
-          void latest.current.loadSnapshot()
-        }
-      })
-    }
-
-    const timeoutMinutes = Number(primaryConfig?.frontend_ws_timeout_minutes ?? 0)
-    if (singleNodeId) {
-      const targetServer = list.find((s) => (s._uid || s.id) === singleNodeId || s.id === singleNodeId)
-      if (targetServer) {
-        wsManagerRef.current.start(
-          [
-            {
-              baseUrl: targetServer._apiBase || '',
-              scope: 'single',
-              ids: [targetServer.id],
-              serverId: targetServer.id
-            }
-          ],
-          timeoutMinutes
-        )
-        return
-      }
-    }
-
-    const grouped = new Map<string, string[]>()
-    for (const s of list) {
-      const base = s._apiBase || ''
-      const arr = grouped.get(base) || []
-      arr.push(s.id)
-      grouped.set(base, arr)
-    }
-    const targets = Array.from(grouped.entries()).map(([baseUrl, ids]) => ({
-      baseUrl,
-      scope: 'all' as const,
-      ids
-    }))
-    if (targets.length > 0) {
-      wsManagerRef.current.start(targets, timeoutMinutes)
-    }
-  }, [ready, wsPausedByTimeout, primaryConfig])
-
-  // A route change only moves the WS subscription between the homepage (`all`)
-  // and one node: the servers held stay, and the detail page fetches its own
-  // `/api/server`. Coming home after a long stay on a detail page, during which
-  // the other nodes got no pushes, reloads the snapshot as any other change does.
-  const lastRun = useRef<{ load: typeof loadSnapshot; start: typeof startWsForServers; at: number } | null>(null)
-  useEffect(() => {
-    if (!ready) {
-      lastRun.current = null
-      wsManagerRef.current?.stop()
-      return
-    }
-    const prev = lastRun.current
-    const now = Date.now()
-    lastRun.current = { load: loadSnapshot, start: startWsForServers, at: now }
-    const routeOnly = prev !== null && prev.load === loadSnapshot && prev.start === startWsForServers
-    if (routeOnly && serversRef.current.length > 0 && (openNodeId !== null || now - prev.at < DETAIL_STAY_RELOAD_MS)) {
-      startWsForServers(serversRef.current, openNodeId)
-      return () => wsManagerRef.current?.stop()
-    }
-    let cancelled = false
-    void (async () => {
-      const loaded = await loadSnapshot()
-      if (!cancelled && loaded) {
-        startWsForServers(loaded, openNodeId)
-      }
-    })()
-    return () => {
-      cancelled = true
-      wsManagerRef.current?.stop()
-    }
-  }, [ready, openNodeId, loadSnapshot, startWsForServers])
-
-  // If user opens a direct link #/server/<id> and it needs fresh server detail metadata, fetch /api/server once on route open
-  useEffect(() => {
-    if (!ready || !openNodeId) return
-    const existing = serversRef.current.find((s) => (s._uid || s.id) === openNodeId || s.id === openNodeId)
-    if (!existing) return
-    let cancelled = false
-    const turnstileEnabled = Boolean(primaryConfig?.turnstile_enabled)
-    void fetchServerDetail(existing.id, existing._apiBase || '', turnstileEnabled, {
-      onUnauthorized: onAuthError,
-      onForbidden: onTurnstileError
-    }).then((res) => {
-      if (cancelled || !res.data) return
-      const fresh = res.data
-      const updated = serversRef.current.map((s) => {
-        if ((s._uid || s.id) !== (existing._uid || existing.id)) return s
-        return mergeServerMetrics(s, fresh)
-      })
-      commitServers(updated)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [ready, openNodeId, primaryConfig, onAuthError, onTurnstileError, commitServers])
-
-  const resumeWs = useCallback(() => {
-    wsManagerRef.current?.resumeAfterTimeout()
-  }, [])
+  const reloadNow = useCallback(async () => {
+    void refreshGroups()
+    managerRef.current?.reconnectNow()
+  }, [refreshGroups])
 
   const retryWs = useCallback(() => {
-    wsManagerRef.current?.reconnectNow()
+    managerRef.current?.reconnectNow()
   }, [])
 
-  const reloadNow = useCallback(async () => {
-    const loaded = await loadSnapshot()
-    if (loaded) startWsForServers(loaded, openNodeId)
-  }, [loadSnapshot, startWsForServers, openNodeId])
-
-  // The first snapshot failing leaves nothing to retry it (the socket, and its
-  // visibility and reconnect reloads, start only once one has loaded). The error
-  // clears first, so the skeleton shows while the request is out.
   const retryLoad = useCallback(async () => {
     setError(null)
     await reloadNow()
   }, [reloadNow])
+
+  const resumeWs = useCallback(() => {
+    managerRef.current?.reconnectNow()
+  }, [])
+
+  useEffect(() => {
+    if (!ready) {
+      managerRef.current?.stop()
+      managerRef.current = null
+      return
+    }
+    setError(null)
+    void refreshGroups()
+
+    let firstFrame = false
+    const failTimer = window.setTimeout(() => {
+      if (firstFrame) return
+      setError(tk('加载节点列表失败'))
+    }, FIRST_FRAME_TIMEOUT_MS)
+
+    const manager = new NezhaWsManager({
+      onFrame: (frame) => {
+        if (!firstFrame) {
+          firstFrame = true
+          clearTimeout(failTimer)
+        }
+        lastFrameRef.current = frame
+        const mapped = mapNezhaFrame(frame, groupsRef.current, notesRef.current)
+        commitServers(mapped)
+        setError(null)
+      },
+      onStatusChange: setWsDown,
+    })
+    managerRef.current = manager
+    manager.start()
+
+    return () => {
+      clearTimeout(failTimer)
+      manager.stop()
+      if (managerRef.current === manager) managerRef.current = null
+    }
+  }, [ready, refreshGroups, commitServers])
+
+  // Route labels are translated when servers are mapped; re-map the frame already held on a switch.
+  const mappedLang = useRef(lang)
+  useEffect(() => {
+    if (mappedLang.current === lang) return
+    mappedLang.current = lang
+    if (lastFrameRef.current) {
+      commitServers(mapNezhaFrame(lastFrameRef.current, groupsRef.current, notesRef.current))
+    }
+  }, [lang, commitServers])
 
   return { nodes, error, wsDown, resumeWs, retryWs, reloadNow, retryLoad }
 }

@@ -104,7 +104,8 @@ export function computeUptimeSeconds(bootTime?: string | number): number {
   return Math.max(0, Math.floor((Date.now() - bootMs) / 1000))
 }
 
-export function isServerOnline(server: Pick<Server, 'last_updated' | 'is_online'>): boolean {
+export function isServerOnline(server: Pick<Server, 'last_updated' | 'is_online' | '_online'>): boolean {
+  if (typeof server._online === 'boolean') return server._online
   const ts = Number(server.last_updated || 0)
   if (ts > 0) return Date.now() - ts < ONLINE_THRESHOLD_MS
   if (typeof server.is_online === 'boolean') return server.is_online

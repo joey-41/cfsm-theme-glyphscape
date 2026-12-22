@@ -1,6 +1,5 @@
 import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { flushSync } from "react-dom"
-import { PrivateAuthGate, TurnstileGate, WsTimeoutModal } from "@/components/AuthGates"
 import { LiveStatus } from "@/components/LiveStatus"
 import { maxProbeLines, PingConfig, usePingRanks } from "@/components/CardPing"
 import { EmptyState } from "@/components/EmptyState"
@@ -15,14 +14,12 @@ import { TipLayer } from "@/components/Tip"
 import { Card } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useCfsmNodes, type Node } from "@/lib/api"
-import { loadSiteConfigsOnce, verifyTurnstileToken, type SiteConfigEntry } from "@/lib/cfsmApi"
-import { getAdminEntryUrl, getApiBases } from "@/lib/cfsmConfig"
 import { t, tk, useLanguage } from "@/lib/i18n"
+import { loadNezhaSiteConfigOnce, type NezhaSiteConfigEntry } from "@/lib/nezha/config"
 import {
   clearLocalPrefs,
   DEFAULTS,
   hydrateConfig,
-  persistConfigToServer,
   sanitizeConfig,
   writeLocalPrefs,
   type Config
@@ -41,7 +38,7 @@ import type { SiteConfig } from "@/types/cfsm"
 const NO_NODES: readonly Node[] = []
 
 function syncTitle(nodeName: string | undefined, siteName: string | undefined) {
-  document.title = [nodeName, siteName || "CF Server Monitor"].filter(Boolean).join(" · ")
+  document.title = [nodeName, siteName || "Nezha Monitor"].filter(Boolean).join(" · ")
 }
 
 type DetailComponent = typeof import("@/components/NodeDetail").NodeDetail
@@ -271,40 +268,27 @@ function useTheme(mode: Config["color_mode"] | null) {
 export default function App() {
   const [configLoading, setConfigLoading] = useState(true)
   const [configError, setConfigError] = useState<string | null>(null)
-  const [sites, setSites] = useState<SiteConfigEntry[]>([])
-  const [authRequired, setAuthRequired] = useState(false)
-  const [turnstileRequired, setTurnstileRequired] = useState(false)
-  const [wsTimedOut, setWsTimedOut] = useState(false)
-  const [wsPausedByTimeout, setWsPausedByTimeout] = useState(false)
+  const [sites, setSites] = useState<NezhaSiteConfigEntry[]>([])
 
   const [config, setConfig] = useState<Config>(() => sanitizeConfig(DEFAULTS))
 
-  const applySiteEntries = useCallback((entries: SiteConfigEntry[]) => {
+  const applySiteEntries = useCallback((entries: NezhaSiteConfigEntry[]) => {
     setSites(entries)
     const primary = entries.find((e) => e.config)?.config ?? null
     if (!primary) {
       const errEntry = entries.find((e) => e.error)
-      setConfigError(errEntry?.error || tk("无法连接到 CF-Server-Monitor 后端"))
+      setConfigError(errEntry?.error || tk("加载站点配置失败"))
       return
     }
     setConfigError(null)
     setConfig(hydrateConfig(primary))
-
-    const authorized = entries.some((e) => Boolean(e.config?.authorization))
-    const allPublic = entries.every((e) => e.config?.is_public !== false)
-    const needsAuth = !allPublic && !authorized
-    const needsTurnstile = entries.some(
-      (e) => Boolean(e.config?.turnstile_enabled) && !e.config?.verified && !e.config?.authorization
-    )
-    setAuthRequired(needsAuth)
-    setTurnstileRequired(needsTurnstile)
   }, [])
 
   const initConfigs = useCallback(async () => {
     setConfigLoading(true)
     setConfigError(null)
     try {
-      const entries = await loadSiteConfigsOnce()
+      const entries = await loadNezhaSiteConfigOnce()
       applySiteEntries(entries)
     } catch (err) {
       setConfigError(err instanceof Error ? err.message : tk("加载站点配置失败"))
@@ -332,52 +316,22 @@ export default function App() {
     () => sites.find((e) => e.config)?.config ?? null,
     [sites],
   )
-  // Follows the admin panel's language. Hero and the list are keyed on it so their
+  // Follows the dashboard's language setting. Hero and the list are keyed on it so their
   // memoised components re-read `t`; everything else re-renders with App.
   const { lang, pref: langPref, foreign: langForeign, choose: chooseLang } = useLanguage(primaryConfig?.default_language)
-  const authorized = useMemo(
-    () => sites.some((e) => Boolean(e.config?.authorization)),
-    [sites],
-  )
-  const turnstileSiteKey = useMemo(
-    () => sites.find((e) => e.config?.turnstile_site_key)?.config?.turnstile_site_key ?? "",
-    [sites],
-  )
+  // The Nezha public dashboard keeps admin actions behind /dashboard; visitors never save here.
+  const authorized = false
 
-  const handleTurnstileVerified = useCallback(async (token: string) => {
-    const entries = await verifyTurnstileToken(token)
-    applySiteEntries(entries)
-  }, [applySiteEntries])
-
-  const handleUnauthorized = useCallback(() => {
-    setAuthRequired(true)
-  }, [])
-
-  const handleForbidden = useCallback(() => {
-    setTurnstileRequired(true)
-  }, [])
-
-  const handleWsTimeout = useCallback(() => {
-    setWsTimedOut(true)
-    setWsPausedByTimeout(true)
-  }, [])
-
-  const canFetchServers = !configLoading && !configError && !!primaryConfig && !authRequired && !turnstileRequired
+  const canFetchServers = !configLoading && !configError && !!primaryConfig
   const [open, detailTab, go, setDetailTab] = useNodeRoute()
 
-  const { nodes, error, wsDown, resumeWs, retryWs, reloadNow, retryLoad } = useCfsmNodes({
+  const { nodes, error, wsDown, retryWs, retryLoad } = useCfsmNodes({
     ready: canFetchServers,
-    sites,
     primaryConfig,
-    openNodeId: open,
-    wsPausedByTimeout,
-    onAuthError: handleUnauthorized,
-    onTurnstileError: handleForbidden,
-    onWsTimeout: handleWsTimeout,
     lang,
   })
 
-  const [dark, themeChoice, pickTheme] = useTheme(config.color_mode)
+  const [, themeChoice, pickTheme] = useTheme(config.color_mode)
   const [shown, setShown] = useState(() => stored("glyphscape:pond") !== "off")
   const [pickedScene, setPickedScene] = useState(() => stored("glyphscape:scene"))
   const [siteScene] = useState(() => stored("glyphscape:scene-site"))
@@ -516,21 +470,9 @@ export default function App() {
   }, [])
 
   const handleSaveServerConfig = useCallback(async () => {
-    const primaryBase = getApiBases()[0]
-    const res = await persistConfigToServer(config, primaryConfig, primaryBase)
-    if (res.status === 200 && res.data) {
-      const savedOpts = res.data.theme_options
-      setSites((prev) =>
-        prev.map((entry) =>
-          entry.config && (entry.baseUrl === primaryBase || entry.config === primaryConfig)
-            ? { ...entry, config: { ...entry.config, theme_options: savedOpts } }
-            : entry,
-        ),
-      )
-      return { ok: true, message: tk("已保存至服务端") }
-    }
-    return { ok: false, message: res.error || tk("保存失败（需要管理员权限）") }
-  }, [config, primaryConfig])
+    // Nezha has no per-theme server-side settings endpoint; defaults live in config.js.
+    return { ok: false, message: tk("保存失败（需要管理员权限）") }
+  }, [])
 
   const handleResetLocalConfig = useCallback(() => {
     clearLocalPrefs()
@@ -542,13 +484,6 @@ export default function App() {
   }, [primaryConfig])
 
   const headRef = useRef<HTMLDivElement>(null)
-
-  const resumeLive = () => {
-    setWsTimedOut(false)
-    setWsPausedByTimeout(false)
-    void reloadNow()
-    resumeWs()
-  }
 
   if (configLoading) {
     return (
@@ -571,21 +506,14 @@ export default function App() {
   const primary = config.primary_currency
   const Detail = detailReady ?? LazyDetail
   const notice = config.notice.trim()
-  const adminUrl = getAdminEntryUrl(getApiBases()[0])
+  const adminUrl = "/dashboard"
 
   return (
     <PingConfig value={pingSettings}>
       <div className="flex min-h-svh flex-col">
         <TipLayer />
-        <WsTimeoutModal
-          open={wsTimedOut}
-          onContinue={resumeLive}
-          onStayStatic={() => {
-            setWsTimedOut(false)
-          }}
-        />
         {canFetchServers && (
-          <LiveStatus down={wsDown} paused={wsPausedByTimeout && !wsTimedOut} onRetry={retryWs} onResume={resumeLive} />
+          <LiveStatus down={wsDown} paused={false} onRetry={retryWs} onResume={retryWs} />
         )}
 
         {open === null && canFetchServers && (
@@ -621,7 +549,7 @@ export default function App() {
                 onError={hasCustomLogo && !logoFailed ? () => setLogoFailed(true) : undefined}
                 className="size-5 shrink-0 rounded-[4px] object-contain"
               />
-              <span className="truncate text-[15px]">{primaryConfig?.site_title || "CF Server Monitor"}</span>
+              <span className="truncate text-[15px]">{primaryConfig?.site_title || "Nezha Monitor"}</span>
             </button>
             <div data-pond-avoid="" data-pond-dim="box" data-sky-dim="" className="flex shrink-0 items-center gap-1">
               <a
@@ -688,15 +616,7 @@ export default function App() {
         {/* Keyed on the language, like Hero above: their memoised parts re-read `t` on a switch.
             The header is not, so the settings panel stays open while the language changes. */}
         <main key={lang} ref={listRef} id="nodes" tabIndex={-1} className="mx-auto w-full max-w-[1320px] flex-1 scroll-mt-4 space-y-5 px-4 pb-10 outline-none sm:px-6">
-          {authRequired ? (
-            <PrivateAuthGate apiBase={getApiBases()[0]} />
-          ) : turnstileRequired ? (
-            <TurnstileGate
-              siteKey={turnstileSiteKey}
-              dark={dark}
-              onVerified={handleTurnstileVerified}
-            />
-          ) : !nodes && error ? (
+          {!nodes && error ? (
             <div className="py-10">
               <EmptyState alert title={t("加载节点列表失败")} action={{ label: t("重试"), onClick: () => void retryLoad() }}>
                 {error !== tk("加载节点列表失败") && t(error)}
@@ -718,9 +638,6 @@ export default function App() {
                         price={config.show_price}
                         rates={rates}
                         primary={primary}
-                        turnstileEnabled={Boolean(primaryConfig?.turnstile_enabled)}
-                        onUnauthorized={handleUnauthorized}
-                        onForbidden={handleForbidden}
                         tab={detailTab}
                         onTab={setDetailTab}
                       />
@@ -770,15 +687,15 @@ export default function App() {
           <p>
             <a
               className="hover:text-foreground"
-              href="https://github.com/huilang-me/CF-Server-Monitor/"
+              href="https://github.com/nezhahq/nezha"
               target="_blank"
               rel="noreferrer"
-              title={primaryConfig?.version ? `Version ${primaryConfig.version}` : "CF Server Monitor"}
+              title={primaryConfig?.version ? `Version ${primaryConfig.version}` : "Nezha Monitor"}
             >
-              Powered by CF Server Monitor
+              Powered by Nezha
             </a>
             <span className="mx-1.5 opacity-50">·</span>
-            <a className="hover:text-foreground" href="https://github.com/Sa3ura/cfsm-theme-glyphscape" target="_blank" rel="noreferrer">cfsm-theme-glyphscape</a>
+            <a className="hover:text-foreground" href="https://github.com/joey-41/cfsm-theme-glyphscape/tree/nezha" target="_blank" rel="noreferrer">glyphscape-nezha</a>
             {" "}
             <span className="opacity-75">
               ({t("基于")}{" "}

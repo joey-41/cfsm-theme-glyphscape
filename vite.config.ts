@@ -19,40 +19,61 @@ const defaultIcon = (): Plugin => ({
   ],
 })
 
-export default defineConfig({
-  base: './',
-  publicDir: false,
-  plugins: [react(), tailwindcss(), defaultIcon()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, 'src')
-    }
-  },
-  build: {
-    outDir: 'dist',
-    assetsDir: 'assets',
-    emptyOutDir: true,
-    sourcemap: false,
-    chunkSizeWarningLimit: 900
-  },
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: devProxyTarget,
-        changeOrigin: true,
-        secure: false,
-        ws: true
-      },
-      '/flags': {
-        target: devProxyTarget,
-        changeOrigin: true,
-        secure: false
-      },
-      '/os-icons': {
-        target: devProxyTarget,
-        changeOrigin: true,
-        secure: false
+/**
+ * Nezha serves the template from its own origin under `/` (and `/server/:id`),
+ * so the page loads `config.js` next to the built assets before the app runs.
+ */
+const nezhaPage = (): Plugin => ({
+  name: 'glyphscape-nezha-page',
+  transformIndexHtml: (html) => ({
+    html: html.replace('<title>CF Server Monitor</title>', '<title>Nezha Monitor</title>'),
+    tags: [{ tag: 'script', attrs: { src: '/config.js' }, injectTo: 'head-prepend' }],
+  }),
+})
+
+export default defineConfig(({ mode }) => {
+  const nezha = mode === 'nezha'
+  return {
+    base: nezha ? '/' : './',
+    // CFSM serves flags and OS icons itself; Nezha has no such routes, so the Nezha build bundles them.
+    publicDir: nezha ? 'public' : false,
+    plugins: [react(), tailwindcss(), defaultIcon(), ...(nezha ? [nezhaPage()] : [])],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, 'src')
+      }
+    },
+    build: {
+      outDir: 'dist',
+      assetsDir: 'assets',
+      emptyOutDir: true,
+      sourcemap: false,
+      chunkSizeWarningLimit: 900
+    },
+    server: {
+      port: 5173,
+      proxy: {
+        '/api': {
+          target: devProxyTarget,
+          changeOrigin: true,
+          secure: false,
+          ws: true
+        },
+        // Nezha has no flag/OS-icon routes; in the Nezha build they are served from `public/` locally.
+        ...(nezha
+          ? {}
+          : {
+              '/flags': {
+                target: devProxyTarget,
+                changeOrigin: true,
+                secure: false
+              },
+              '/os-icons': {
+                target: devProxyTarget,
+                changeOrigin: true,
+                secure: false
+              }
+            })
       }
     }
   }

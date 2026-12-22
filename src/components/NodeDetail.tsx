@@ -8,9 +8,10 @@ import {
   CHART_MARGIN, isDense, PALETTE, pct, Placeholder, RING, Swatch, axisWidth, binaryAxis, useNarrow,
 } from "@/components/detail/chart"
 import type { Node } from "@/lib/api"
-import { fetchServerHistory } from "@/lib/cfsmApi"
 import { getLang, t, tk } from "@/lib/i18n"
-import { mapHistoryToGlyphscape, ONLINE_THRESHOLD_MS, type MappedHistory } from "@/lib/cfsmAdapter"
+import type { MappedHistory } from "@/lib/cfsmAdapter"
+import { NEZHA_OFFLINE_AFTER_MS } from "@/lib/nezha/adapter"
+import { fetchNezhaHistory } from "@/lib/nezha/history"
 import { addSample, isLiveRange, liveSample, withLive, type LiveHistory, type LiveSample } from "@/lib/liveHistory"
 import { PingConfig, PingSummaryLines, buildNodeProbeLines } from "@/components/CardPing"
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
@@ -91,9 +92,6 @@ export function NodeDetail({
   price,
   rates,
   primary,
-  turnstileEnabled,
-  onUnauthorized,
-  onForbidden,
   tab: controlledTab,
   onTab
 }: {
@@ -102,9 +100,6 @@ export function NodeDetail({
   price: boolean
   rates: Rates
   primary: "CNY" | "USD"
-  turnstileEnabled: boolean
-  onUnauthorized: (baseUrl: string) => void
-  onForbidden: (baseUrl: string) => void
   tab?: TabKey
   onTab?: (tab: TabKey) => void
 }) {
@@ -173,7 +168,7 @@ export function NodeDetail({
   const plot = Math.max(120, panelWidth - axisWidth(narrow) - CHART_MARGIN.right)
   const widePlot = panelWidth === width ? null : Math.max(120, width - axisWidth(narrow) - CHART_MARGIN.right)
 
-  // Fetch /api/history/all only on open, range switch, or retry — never on a timer.
+  // Fetch Nezha service/TSDB history only on open, range switch, or retry — never on a timer.
   useEffect(() => {
     let active = true
     const cached = cache.current[tab]
@@ -197,16 +192,12 @@ export function NodeDetail({
     const key = `${node.id}\0${hours}\0${attempt}`
     let request = requests.current.get(key)
     if (!request) {
-      request = fetchServerHistory(node.rawId, hours, node.apiBase, turnstileEnabled, {
-        onUnauthorized,
-        onForbidden,
+      request = fetchNezhaHistory(node, hours, {
+        tsdbEnabled: Boolean(node.siteConfig?.tsdb_enabled),
+        allowLongHistory,
       })
-        .then((res): MappedHistory | string =>
-          res.error || !Array.isArray(res.data)
-            ? res.error || tk("无法读取历史数据")
-            : mapHistoryToGlyphscape(res.data, node, node.siteConfig),
-        )
-        .catch((e: Error) => e.message || tk("网络异常"))
+        .then((history): MappedHistory | string => history)
+        .catch((e: Error) => e.message || tk("无法读取历史数据"))
       requests.current.set(key, request)
     }
     void request.then((result) => (typeof result === "string" ? settle(EMPTY, result) : settle(result)))
@@ -214,7 +205,7 @@ export function NodeDetail({
     return () => {
       active = false
     }
-  }, [node.id, node.rawId, node.apiBase, hours, tab, attempt, turnstileEnabled, onUnauthorized, onForbidden])
+  }, [node, hours, tab, attempt, allowLongHistory])
 
   const shownKey = current ? `${tab}:${current.nodeId}:${current.hours}:${current.attempt}` : ""
   const [painted, setPainted] = useState("")
@@ -317,7 +308,7 @@ export function NodeDetail({
     (): Spacing => ({
       joined: joinedAt === undefined ? undefined : joinedAt * 1_000,
       floor: (step ?? 0) * 1_000,
-      least: ONLINE_THRESHOLD_MS,
+      least: NEZHA_OFFLINE_AFTER_MS,
     }),
     [joinedAt, step],
   )

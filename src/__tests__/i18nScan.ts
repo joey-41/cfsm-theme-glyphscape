@@ -19,6 +19,8 @@ const ALLOWED: Array<[file: string, pattern: RegExp]> = [
   ["lib/cfsmAdapter.ts", /\.split\(\/\[,，/],
   // The hub's OS icon keywords, matched against the reported OS name.
   ["lib/osIcon.ts", /^\s*\["os-alibaba\.svg"/],
+  // Nezha public_note billing cycle names (Month / 月 / 年 …) and the free keyword.
+  ["lib/nezha/adapter.ts", /\/\^/],
 ]
 
 export function sourceFiles(dir = ROOT): string[] {
